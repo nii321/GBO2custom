@@ -1250,7 +1250,6 @@
       <p><strong>火力指数</strong>：射撃・格闘の与ダメージ割合に応じて計算されます</p>
       <p><strong>耐久指数</strong>：実弾・ビーム・格闘の被ダメージ割合に応じて計算されます</p>
       <p>「最大化」ボタンで自動的に最適なパーツを装備できます</p>
-      <p>※拡張装甲で空きスロットが多いと、計算に時間がかかります。</p>
       
       <h4>カテゴリ特攻プログラム設定</h4>
       <p>機体カテゴリを選択すると、それ以外のカテゴリ特攻プログラムが自動装備されなくなります。</p>
@@ -1265,7 +1264,8 @@
 
       
       <h4>更新履歴・その他</h4>
-      <p>最終更新: 2026年10月30日</p>
+      <p>最終更新: 2026年11月26日</p>
+      <p>2026年11月26日：耐久指数最大化の計算を高速化しました。</p>
       <p>不具合報告や要望は、XのDMまで@taikyuumorimiri</p>
     </div>
     <div class="modal-footer">
@@ -1277,6 +1277,8 @@
 </div>
 
 
+  <!-- optimizer.js を更新したら ?v= の値を変えるとキャッシュを確実に更新できます -->
+  <script src="optimizer.js?v=20261126"></script>
   <script>
     // ステータス上限値（基本値）
     const BASE_LIMITS = {
@@ -4241,116 +4243,88 @@ function calculateThrusterFast(testEquipped) {
 
 
 function maximizeThruster() {
+  const btn = document.getElementById('maximize-thruster-btn');
+  if (btn && btn.disabled) return;
+
+  const originalText = btn ? btn.textContent : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = `${originalText || 'スラ量最大化'}（計算中）`;
+  }
+
+  setTimeout(() => {
+    try {
+      maximizeThrusterCore();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = originalText ?? 'スラ量最大化';
+      }
+    }
+  }, 0);
+}
+
+function maximizeThrusterCore() {
+  const __thrusterMaxStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   const currentEquipped = [...equipped];
-  
+
+  const isCustomThrusterSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_thruster');
+  const isCustomComplexAlphaSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_complex_alpha');
+
   const thrusterParts = customParts.filter(part => {
-    const isCustomThrusterSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_thruster');
-    const isCustomComplexAlphaSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_complex_alpha');
-    
     // スラスターに影響するパーツを選択
-    const hasThrusterEffect = part.thruster || 
-      (part.specialEffects && part.specialEffects.some(effect => 
+    const hasThrusterEffect = part.thruster ||
+      (part.specialEffects && part.specialEffects.some(effect =>
         effect.type === 'thruster_recovery' || effect.type === 'overheat'
       )) ||
       (part.levelEffects && part.levelEffects.base && part.levelEffects.base.thruster) ||
       (part.enhanceEffects && Object.values(part.enhanceEffects).some(effects => effects.thruster));
-    
+
     const totalSlot = part.slot.short + part.slot.middle + part.slot.long;
     const isCustomThrusterPart = isCustomThrusterSelected && ["defparts", "auxiliaryparts", "specialparts"].includes(part.category) && totalSlot <= 3;
     const isCustomComplexAlphaPart = isCustomComplexAlphaSelected && part.category === "attackparts" && part.useAttackParts === true;
-    
+
     return (hasThrusterEffect || isCustomThrusterPart || isCustomComplexAlphaPart) && ownedParts[part.name];
   });
 
   const used = getUsedSlots();
-  const slotShort = Number(document.getElementById('slot_short').value) || 0;
-  const slotMiddle = Number(document.getElementById('slot_middle').value) || 0;
-  const slotLong = Number(document.getElementById('slot_long').value) || 0;
+  const slotShort = Number(document.getElementById('slot_short')?.value) || 0;
+  const slotMiddle = Number(document.getElementById('slot_middle')?.value) || 0;
+  const slotLong = Number(document.getElementById('slot_long')?.value) || 0;
+  const baseThruster = Number(document.getElementById('base_thruster')?.value) || 0;
+  const machineLevel = Number(document.getElementById('base_level')?.value) || 1;
+  const enhanceStage = getEnhanceStage();
+  const selectedCategory = document.getElementById('selected_category')?.value || '';
 
-  let bestCombination = [...currentEquipped];
-  let maxThruster = calculateThrusterFast(currentEquipped);
-  let minSlotUsage = Infinity;
-
-  function findBestCombination(currentParts, currentIndex, currentUsed, usedTypes, usedNames) {
-    const currentThruster = calculateThrusterFast(currentParts);
-    const currentSlotUsage = currentUsed.short + currentUsed.middle + currentUsed.long;
-    
-    if (currentThruster > maxThruster || 
-        (currentThruster === maxThruster && currentSlotUsage < minSlotUsage)) {
-      maxThruster = currentThruster;
-      minSlotUsage = currentSlotUsage;
-      bestCombination = [...currentParts];
-    }
-
-    if (currentParts.filter(p => p !== null).length < 8) {
-      for (let i = currentIndex; i < thrusterParts.length; i++) {
-        const part = thrusterParts[i];
-        
-        // 早期スキップ条件
-        if (currentUsed.short + part.slot.short > slotShort ||
-            currentUsed.middle + part.slot.middle > slotMiddle ||
-            currentUsed.long + part.slot.long > slotLong) {
-          continue;
-        }
-
-        if (part.type && usedTypes.has(part.type)) continue;
-        if (usedNames.has(part.name)) continue;
-
-        // conflictTags/effectTagsチェック
-        let hasConflict = false;
-        if (part.conflictTags && part.conflictTags.length > 0) {
-          hasConflict = currentParts.some(e => {
-            if (!e || !e.effectTags) return false;
-            return part.conflictTags.some(tag => e.effectTags.includes(tag));
-          });
-        }
-        if (!hasConflict && part.effectTags && part.effectTags.length > 0) {
-          hasConflict = currentParts.some(e => {
-            if (!e || !e.conflictTags) return false;
-            return part.effectTags.some(tag => e.conflictTags.includes(tag));
-          });
-        }
-        if (hasConflict) continue;
-
-        const newUsed = {
-          short: currentUsed.short + part.slot.short,
-          middle: currentUsed.middle + part.slot.middle,
-          long: currentUsed.long + part.slot.long
-        };
-        
-        const newParts = [...currentParts];
-        const emptyIndex = newParts.findIndex(p => p === null);
-        if (emptyIndex !== -1) {
-          newParts[emptyIndex] = part;
-          
-          const newTypes = new Set(usedTypes);
-          const newNames = new Set(usedNames);
-          if (part.type) newTypes.add(part.type);
-          newNames.add(part.name);
-          
-          findBestCombination(newParts, i + 1, newUsed, newTypes, newNames);
-        }
-      }
-    }
-  }
-
-  // 初期状態のtypeとnameを記録
-  const initialTypes = new Set();
-  const initialNames = new Set();
-  currentEquipped.forEach(part => {
-    if (part) {
-      if (part.type) initialTypes.add(part.type);
-      initialNames.add(part.name);
-    }
+  const result = window.Gbo2Optimizer.maximizeThruster({
+    candidates: thrusterParts,
+    currentEquipped,
+    slots: { short: slotShort, middle: slotMiddle, long: slotLong },
+    used,
+    baseThruster,
+    selectedExpansionSkill,
+    baseLimits: BASE_LIMITS,
+    machineLevel,
+    enhanceStage,
+    selectedCategory
   });
 
-  findBestCombination([...currentEquipped], 0, used, initialTypes, initialNames);
-
   // 最適な組み合わせを適用
-  equipped = bestCombination;
+  equipped = result.bestCombination;
   renderEquipped();
   renderPartsList();
   updateStatus();
+
+  const __thrusterMaxEnd = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  console.log(
+    `[スラ量最大化] 計算時間: ${(__thrusterMaxEnd - __thrusterMaxStart).toFixed(1)}ms`,
+    {
+      スロット: { 短: slotShort, 中: slotMiddle, 長: slotLong },
+      候補パーツ数: thrusterParts.length,
+      探索ノード数: result.stats.nodes,
+      枝刈り数: result.stats.pruned
+    }
+  );
 }
 
 
@@ -4612,7 +4586,7 @@ function maximizePowerIndexCore(overrideRatios) {
   const elSlotMiddle = document.getElementById('slot_middle');
   const elSlotLong = document.getElementById('slot_long');
   const machineLevel = Number(elBaseLevel?.value) || 1;
-  const selectedCategory = elSelectedCategory?.value;
+  const selectedCategory = elSelectedCategory?.value || '';
   const enhanceStage = getEnhanceStage();
 
   const isCustomAttackSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_attack');
@@ -4635,403 +4609,40 @@ function maximizePowerIndexCore(overrideRatios) {
   const slotMiddle = Number(elSlotMiddle?.value) || 0;
   const slotLong = Number(elSlotLong?.value) || 0;
 
-  const emptyPositions = [];
-  let initialNonNullCount = 0;
-  for (let i = 0; i < currentEquipped.length; i++) {
-    if (currentEquipped[i] == null) emptyPositions.push(i);
-    else initialNonNullCount++;
-  }
-  const maxAddCount = Math.max(0, Math.min(emptyPositions.length, 8 - initialNonNullCount));
-
-  function getPartEffectNoDom(part, stat) {
-    if (part.levelEffects) {
-      const baseEffect = part.levelEffects.base[stat] || 0;
-      const perLevelEffect = part.levelEffects.perLevel[stat] || 0;
-      const maxBonus = part.levelEffects.maxBonus[stat] || 0;
-      if (perLevelEffect > 0) {
-        const levelBonus = Math.min((machineLevel - 1) * perLevelEffect, maxBonus - baseEffect);
-        return baseEffect + levelBonus;
-      }
-      return baseEffect;
-    }
-    if (part.enhanceEffects) {
-      let effect = 0;
-      const stages = Object.keys(part.enhanceEffects).map(Number).sort((a, b) => a - b);
-      for (const stage of stages) {
-        if (enhanceStage >= stage) effect = part.enhanceEffects[stage][stat] || 0;
-        else break;
-      }
-      return effect;
-    }
-    return part[stat] || 0;
-  }
-
-  // --- TypedArray/Bitmaskで高速化した火力最大化 ---
-  const typeToBit = new Map();
-  const tagToBit = new Map();
-  const nameToBit = new Map();
-  let typeBitCursor = 0;
-  let tagBitCursor = 0;
-  let nameBitCursor = 0;
-
-  const registerType = (t) => { if (t && !typeToBit.has(t)) typeToBit.set(t, typeBitCursor++); };
-  const registerTag = (tag) => { if (tag && !tagToBit.has(tag)) tagToBit.set(tag, tagBitCursor++); };
-
-  currentEquipped.forEach(p => {
-    if (!p) return;
-    registerType(p.type);
-    if (p.conflictTags) p.conflictTags.forEach(registerTag);
-    if (p.effectTags) p.effectTags.forEach(registerTag);
-  });
-  attackParts.forEach(p => {
-    registerType(p.type);
-    if (!nameToBit.has(p.name)) nameToBit.set(p.name, nameBitCursor++);
-    if (p.conflictTags) p.conflictTags.forEach(registerTag);
-    if (p.effectTags) p.effectTags.forEach(registerTag);
-  });
-
-  const N = attackParts.length;
-  const slotS = new Int16Array(N);
-  const slotM = new Int16Array(N);
-  const slotL = new Int16Array(N);
-  const shootingAdd = new Int32Array(N);
-  const fightingAdd = new Int32Array(N);
-  const shootingPct = new Int16Array(N);
-  const fightingPct = new Int16Array(N);
-  const shootingLimitArr = new Int16Array(N);
-  const fightingLimitArr = new Int16Array(N);
-  const shootingDmgArr = new Float64Array(N);
-  const shootingDmgDecArr = new Float64Array(N);
-  const shootingDmgOTArr = new Float64Array(N);
-  const meleeDmgArr = new Float64Array(N);
-  const meleeDmgDecArr = new Float64Array(N);
-  const meleeDmgOTArr = new Float64Array(N);
-  const beamShootDmgArr = new Float64Array(N);
-  const bulletShootDmgArr = new Float64Array(N);
-  const categoryAdvArr = new Float64Array(N);
-  const typeMask = new Array(N);
-  const nameMask = new Array(N);
-  const conflictMask = new Array(N);
-  const effectMask = new Array(N);
-  const skillCountFlag = new Uint8Array(N);
-  const shootingOTCapRaiseFlag = new Uint8Array(N);
-  const meleeOTCapRaiseFlag = new Uint8Array(N);
-
-  const skillCategory = selectedExpansionSkill?.category;
-  const skillEffect = selectedExpansionSkill?.effect || null;
-  const skillBonus = selectedExpansionSkill?.bonus || {};
-  const skillLimit = selectedExpansionSkill?.limit || {};
-  const isSkillCategoryArray = Array.isArray(skillCategory);
-  const countsSkill = (part) => {
-    if (!skillCategory || !skillEffect) return false;
-    if (!part) return false;
-    if (isSkillCategoryArray) return skillCategory.includes(part.category);
-    return part.category === skillCategory;
-  };
-
-  for (let i = 0; i < N; i++) {
-    const p = attackParts[i];
-    slotS[i] = p.slot.short || 0;
-    slotM[i] = p.slot.middle || 0;
-    slotL[i] = p.slot.long || 0;
-
-    shootingAdd[i] = getPartEffectNoDom(p, 'shooting');
-    fightingAdd[i] = getPartEffectNoDom(p, 'fighting');
-
-    let _shootPct = 0, _fightPct = 0;
-    let _shootDmg = 0, _shootDmgDec = 0, _shootDmgOT = 0;
-    let _meleeDmg = 0, _meleeDmgDec = 0, _meleeDmgOT = 0;
-    let _beamShootDmg = 0, _bulletShootDmg = 0;
-
-    if (p.specialEffects) {
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        if (e.type === 'shooting_percent') _shootPct += e.value || 0;
-        else if (e.type === 'fighting_percent') _fightPct += e.value || 0;
-        else if (e.type === 'shooting_damage') {
-          _shootDmg += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'shooting_damage_decrease') {
-          _shootDmgDec += e.value || 0;
-        } else if (e.type === 'shooting_damage_overtune') {
-          _shootDmgOT += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'melee_damage') {
-          _meleeDmg += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'melee_damage_decrease') {
-          _meleeDmgDec += e.value || 0;
-        } else if (e.type === 'melee_damage_overtune') {
-          _meleeDmgOT += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'beam_shooting_damage') {
-          _beamShootDmg += e.value || 0;
-        } else if (e.type === 'bullet_shooting_damage') {
-          _bulletShootDmg += e.value || 0;
-        }
-      }
-    }
-
-    shootingPct[i] = _shootPct;
-    fightingPct[i] = _fightPct;
-    shootingDmgArr[i] = _shootDmg;
-    shootingDmgDecArr[i] = _shootDmgDec;
-    shootingDmgOTArr[i] = _shootDmgOT;
-    meleeDmgArr[i] = _meleeDmg;
-    meleeDmgDecArr[i] = _meleeDmgDec;
-    meleeDmgOTArr[i] = _meleeDmgOT;
-    beamShootDmgArr[i] = _beamShootDmg;
-    bulletShootDmgArr[i] = _bulletShootDmg;
-
-    shootingLimitArr[i] = (p.limitBonus && p.limitBonus.shooting) ? p.limitBonus.shooting : 0;
-    fightingLimitArr[i] = (p.limitBonus && p.limitBonus.fighting) ? p.limitBonus.fighting : 0;
-
-    categoryAdvArr[i] = p.categoryadvantage || 0;
-
-    const tBit = (p.type && typeToBit.has(p.type)) ? typeToBit.get(p.type) : null;
-    typeMask[i] = (tBit === null || tBit === undefined) ? 0n : (1n << BigInt(tBit));
-    const nBit = nameToBit.get(p.name);
-    nameMask[i] = (nBit === null || nBit === undefined) ? 0n : (1n << BigInt(nBit));
-
-    let cMask = 0n, eMask = 0n;
-    if (p.conflictTags) {
-      for (let k = 0; k < p.conflictTags.length; k++) {
-        const b = tagToBit.get(p.conflictTags[k]);
-        if (b !== undefined) cMask |= (1n << BigInt(b));
-      }
-    }
-    if (p.effectTags) {
-      for (let k = 0; k < p.effectTags.length; k++) {
-        const b = tagToBit.get(p.effectTags[k]);
-        if (b !== undefined) eMask |= (1n << BigInt(b));
-      }
-    }
-    conflictMask[i] = cMask;
-    effectMask[i] = eMask;
-    skillCountFlag[i] = countsSkill(p) ? 1 : 0;
-    shootingOTCapRaiseFlag[i] = (p.shootingDamageOvertuneMAX != null && p.shootingDamageOvertuneMAX > 10) ? 1 : 0;
-    meleeOTCapRaiseFlag[i] = (p.meleeDamageOvertuneMAX != null && p.meleeDamageOvertuneMAX > 12) ? 1 : 0;
-  }
-
-  // 現在装備の初期集計値
-  let aggShootingAdd = 0, aggFightingAdd = 0;
-  let aggShootingPct = 0, aggFightingPct = 0;
-  let aggShootingLimit = 0, aggFightingLimit = 0;
-  let aggShootingDmg = 0, aggShootingDmgDec = 0, aggShootingDmgOT = 0;
-  let aggMeleeDmg = 0, aggMeleeDmgDec = 0, aggMeleeDmgOT = 0;
-  let aggBeamShootDmg = 0, aggBulletShootDmg = 0;
-  let aggCategoryAdv = 0;
-  let aggTypeMask = 0n, aggNameMask = 0n, aggConflictMask = 0n, aggEffectMask = 0n;
-  let aggSkillCount = 0;
-  let aggShootingOTCapRaiseCount = 0;
-  let aggMeleeOTCapRaiseCount = 0;
-
-  for (let i = 0; i < currentEquipped.length; i++) {
-    const p = currentEquipped[i];
-    if (!p) continue;
-
-    aggShootingAdd += getPartEffectNoDom(p, 'shooting');
-    aggFightingAdd += getPartEffectNoDom(p, 'fighting');
-
-    if (p.specialEffects) {
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        if (e.type === 'shooting_percent') aggShootingPct += e.value || 0;
-        else if (e.type === 'fighting_percent') aggFightingPct += e.value || 0;
-        else if (e.type === 'shooting_damage') {
-          aggShootingDmg += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'shooting_damage_decrease') {
-          aggShootingDmgDec += e.value || 0;
-        } else if (e.type === 'shooting_damage_overtune') {
-          aggShootingDmgOT += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'melee_damage') {
-          aggMeleeDmg += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'melee_damage_decrease') {
-          aggMeleeDmgDec += e.value || 0;
-        } else if (e.type === 'melee_damage_overtune') {
-          aggMeleeDmgOT += (p.levelEffects && p.levelEffects.base[e.type]) ? getPartEffectNoDom(p, e.type) : (e.value || 0);
-        } else if (e.type === 'beam_shooting_damage') {
-          aggBeamShootDmg += e.value || 0;
-        } else if (e.type === 'bullet_shooting_damage') {
-          aggBulletShootDmg += e.value || 0;
-        }
-      }
-    }
-
-    if (p.limitBonus) {
-      aggShootingLimit += p.limitBonus.shooting || 0;
-      aggFightingLimit += p.limitBonus.fighting || 0;
-    }
-
-    aggCategoryAdv += p.categoryadvantage || 0;
-
-    if (p.type && typeToBit.has(p.type)) aggTypeMask |= (1n << BigInt(typeToBit.get(p.type)));
-    if (nameToBit.has(p.name)) aggNameMask |= (1n << BigInt(nameToBit.get(p.name)));
-
-    if (p.conflictTags) {
-      for (let k = 0; k < p.conflictTags.length; k++) {
-        const b = tagToBit.get(p.conflictTags[k]);
-        if (b !== undefined) aggConflictMask |= (1n << BigInt(b));
-      }
-    }
-    if (p.effectTags) {
-      for (let k = 0; k < p.effectTags.length; k++) {
-        const b = tagToBit.get(p.effectTags[k]);
-        if (b !== undefined) aggEffectMask |= (1n << BigInt(b));
-      }
-    }
-
-    if (countsSkill(p)) aggSkillCount++;
-    if (p.shootingDamageOvertuneMAX != null && p.shootingDamageOvertuneMAX > 10) aggShootingOTCapRaiseCount++;
-    if (p.meleeDamageOvertuneMAX != null && p.meleeDamageOvertuneMAX > 12) aggMeleeOTCapRaiseCount++;
-  }
-
-  // 事前計算: 基本値・割合
   const baseShooting = Number(document.getElementById('base_shooting')?.value) || 0;
   const baseFighting = Number(document.getElementById('base_fighting')?.value) || 0;
 
-  const baseSkillShooting = skillBonus.shooting || 0;
-  const baseSkillFighting = skillBonus.fighting || 0;
-  const perCountShooting = (skillEffect && skillEffect.shooting) ? skillEffect.shooting : 0;
-  const perCountFighting = (skillEffect && skillEffect.fighting) ? skillEffect.fighting : 0;
-
-  const shootingRatio = (overrideRatios && typeof overrideRatios.shooting === 'number') ? overrideRatios.shooting : (Number(document.getElementById('shooting_ratio')?.value) || 0);
-  const fightingRatio = (overrideRatios && typeof overrideRatios.fighting === 'number') ? overrideRatios.fighting : (Number(document.getElementById('fighting_ratio')?.value) || 0);
-  const totalRatio = shootingRatio + fightingRatio;
-  const normFactor = totalRatio > 0 ? 1 / totalRatio : 0;
-
-  const beamShootingRatio = (Number(document.getElementById('beam_shooting_ratio')?.value) || 0) / 100;
-  const bulletShootingRatio = (Number(document.getElementById('bullet_shooting_ratio')?.value) || 0) / 100;
-  const totalShootingTypeRatio = beamShootingRatio + bulletShootingRatio;
-  const shootingTypeNormFactor = totalShootingTypeRatio > 0 ? 1 / totalShootingTypeRatio : 0;
-
+  const shootingRatio = (overrideRatios && typeof overrideRatios.shooting === 'number')
+    ? overrideRatios.shooting
+    : (Number(document.getElementById('shooting_ratio')?.value) || 0);
+  const fightingRatio = (overrideRatios && typeof overrideRatios.fighting === 'number')
+    ? overrideRatios.fighting
+    : (Number(document.getElementById('fighting_ratio')?.value) || 0);
+  const beamShootingRatio = Number(document.getElementById('beam_shooting_ratio')?.value) || 0;
+  const bulletShootingRatio = Number(document.getElementById('bullet_shooting_ratio')?.value) || 0;
   const categoryDamageRatio = Number(document.getElementById('category_damage_ratio')?.value) || 0;
 
-  function calcPowerIndexFromAgg(skillCount) {
-    const limitShooting = (BASE_LIMITS.shooting ?? null) !== null ? (BASE_LIMITS.shooting + (skillLimit.shooting || 0) + aggShootingLimit) : null;
-    const limitFighting = (BASE_LIMITS.fighting ?? null) !== null ? (BASE_LIMITS.fighting + (skillLimit.fighting || 0) + aggFightingLimit) : null;
+  const result = window.Gbo2Optimizer.maximizePower({
+    candidates: attackParts,
+    currentEquipped,
+    slots: { short: slotShort, middle: slotMiddle, long: slotLong },
+    used,
+    base: { shooting: baseShooting, fighting: baseFighting },
+    ratios: {
+      shooting: shootingRatio,
+      fighting: fightingRatio,
+      beamShooting: beamShootingRatio,
+      bulletShooting: bulletShootingRatio,
+      categoryDamage: categoryDamageRatio
+    },
+    selectedExpansionSkill,
+    baseLimits: BASE_LIMITS,
+    machineLevel,
+    enhanceStage,
+    selectedCategory
+  });
 
-    const expShooting = baseSkillShooting + perCountShooting * skillCount;
-    const expFighting = baseSkillFighting + perCountFighting * skillCount;
-
-    const baseWithExpShooting = baseShooting + expShooting;
-    const baseWithExpFighting = baseFighting + expFighting;
-
-    const bonusShooting = getCappedBonus(baseWithExpShooting, aggShootingAdd, limitShooting);
-    const bonusFighting = getCappedBonus(baseWithExpFighting, aggFightingAdd, limitFighting);
-
-    let totalShooting = Math.min(baseWithExpShooting + bonusShooting, limitShooting ?? Infinity);
-    let totalFighting = Math.min(baseWithExpFighting + bonusFighting, limitFighting ?? Infinity);
-
-    if (aggShootingPct > 0) {
-      totalShooting = Math.floor(totalShooting * (1 + aggShootingPct / 100));
-      if (limitShooting !== null && limitShooting !== undefined) totalShooting = Math.min(totalShooting, limitShooting);
-    }
-    if (aggFightingPct > 0) {
-      totalFighting = Math.floor(totalFighting * (1 + aggFightingPct / 100));
-      if (limitFighting !== null && limitFighting !== undefined) totalFighting = Math.min(totalFighting, limitFighting);
-    }
-
-    const effectiveShootDmgOT = Math.min(aggShootingDmgOT, aggShootingOTCapRaiseCount > 0 ? 12 : 10);
-    const effectiveMeleeDmgOT = Math.min(aggMeleeDmgOT, aggMeleeOTCapRaiseCount > 0 ? 15 : 12);
-
-    const totalShootDmg = aggShootingDmg - aggShootingDmgDec
-      + aggBeamShootDmg * beamShootingRatio * shootingTypeNormFactor
-      + aggBulletShootDmg * bulletShootingRatio * shootingTypeNormFactor;
-    const totalMeleeDmg = aggMeleeDmg - aggMeleeDmgDec;
-
-    const basePowerIndex =
-      shootingRatio * normFactor * ((totalShooting + 100) / 100) * (1 + (totalShootDmg + effectiveShootDmgOT) / 100) +
-      fightingRatio * normFactor * ((totalFighting + 100) / 100) * (1 + (totalMeleeDmg + effectiveMeleeDmgOT) / 100);
-
-    const categoryMultiplier = 1 + aggCategoryAdv * categoryDamageRatio;
-    return basePowerIndex * categoryMultiplier * 100;
-  }
-
-  let bestCombination = [...currentEquipped];
-  let maxPowerIndex = calcPowerIndexFromAgg(aggSkillCount);
-  let minSlotUsage = Infinity;
-
-  const workParts = [...currentEquipped];
-
-  function dfs(startIndex, depth, usedShort, usedMiddle, usedLong, usedTypeMask, usedNameMask, curConflictMask, curEffectMask, skillCount) {
-    const idx = calcPowerIndexFromAgg(skillCount);
-    const slotUsage = usedShort + usedMiddle + usedLong;
-    if (idx > maxPowerIndex || (idx === maxPowerIndex && slotUsage < minSlotUsage)) {
-      maxPowerIndex = idx;
-      minSlotUsage = slotUsage;
-      bestCombination = [...workParts];
-    }
-
-    if (depth >= maxAddCount) return;
-
-    for (let i = startIndex; i < N; i++) {
-      const ns = usedShort + slotS[i];
-      const nm = usedMiddle + slotM[i];
-      const nl = usedLong + slotL[i];
-      if (ns > slotShort || nm > slotMiddle || nl > slotLong) continue;
-
-      const tMask = typeMask[i];
-      if (tMask !== 0n && (usedTypeMask & tMask) !== 0n) continue;
-
-      const nMask = nameMask[i];
-      if (nMask !== 0n && (usedNameMask & nMask) !== 0n) continue;
-
-      const cMask = conflictMask[i];
-      const eMask = effectMask[i];
-      if ((cMask !== 0n && (cMask & curEffectMask) !== 0n) || (eMask !== 0n && (eMask & curConflictMask) !== 0n)) continue;
-
-      const pos = emptyPositions[depth];
-      workParts[pos] = attackParts[i];
-
-      aggShootingAdd += shootingAdd[i];
-      aggFightingAdd += fightingAdd[i];
-      aggShootingPct += shootingPct[i];
-      aggFightingPct += fightingPct[i];
-      aggShootingLimit += shootingLimitArr[i];
-      aggFightingLimit += fightingLimitArr[i];
-      aggShootingDmg += shootingDmgArr[i];
-      aggShootingDmgDec += shootingDmgDecArr[i];
-      aggShootingDmgOT += shootingDmgOTArr[i];
-      aggMeleeDmg += meleeDmgArr[i];
-      aggMeleeDmgDec += meleeDmgDecArr[i];
-      aggMeleeDmgOT += meleeDmgOTArr[i];
-      aggBeamShootDmg += beamShootDmgArr[i];
-      aggBulletShootDmg += bulletShootDmgArr[i];
-      aggCategoryAdv += categoryAdvArr[i];
-      aggShootingOTCapRaiseCount += shootingOTCapRaiseFlag[i];
-      aggMeleeOTCapRaiseCount += meleeOTCapRaiseFlag[i];
-
-      const nextSkillCount = skillCount + (skillCountFlag[i] ? 1 : 0);
-
-      dfs(i + 1, depth + 1, ns, nm, nl,
-          usedTypeMask | tMask, usedNameMask | nMask,
-          curConflictMask | cMask, curEffectMask | eMask,
-          nextSkillCount);
-
-      aggShootingAdd -= shootingAdd[i];
-      aggFightingAdd -= fightingAdd[i];
-      aggShootingPct -= shootingPct[i];
-      aggFightingPct -= fightingPct[i];
-      aggShootingLimit -= shootingLimitArr[i];
-      aggFightingLimit -= fightingLimitArr[i];
-      aggShootingDmg -= shootingDmgArr[i];
-      aggShootingDmgDec -= shootingDmgDecArr[i];
-      aggShootingDmgOT -= shootingDmgOTArr[i];
-      aggMeleeDmg -= meleeDmgArr[i];
-      aggMeleeDmgDec -= meleeDmgDecArr[i];
-      aggMeleeDmgOT -= meleeDmgOTArr[i];
-      aggBeamShootDmg -= beamShootDmgArr[i];
-      aggBulletShootDmg -= bulletShootDmgArr[i];
-      aggCategoryAdv -= categoryAdvArr[i];
-      aggShootingOTCapRaiseCount -= shootingOTCapRaiseFlag[i];
-      aggMeleeOTCapRaiseCount -= meleeOTCapRaiseFlag[i];
-
-      workParts[pos] = null;
-    }
-  }
-
-  dfs(0, 0, used.short, used.middle, used.long, aggTypeMask, aggNameMask, aggConflictMask, aggEffectMask, aggSkillCount);
-
-  equipped = bestCombination;
+  equipped = result.bestCombination;
   renderEquipped();
   renderPartsList();
   updateStatus();
@@ -5041,7 +4652,9 @@ function maximizePowerIndexCore(overrideRatios) {
     `[火力指数最大化] 計算時間: ${(__powerMaxEnd - __powerMaxStart).toFixed(1)}ms`,
     {
       スロット: { 短: slotShort, 中: slotMiddle, 長: slotLong },
-      候補パーツ数: attackParts.length
+      候補パーツ数: attackParts.length,
+      探索ノード数: result.stats.nodes,
+      枝刈り数: result.stats.pruned
     }
   );
 }
@@ -5086,13 +4699,59 @@ function maximizeDurabilityIndexCore() {
   const elSlotMiddle = document.getElementById('slot_middle');
   const elSlotLong = document.getElementById('slot_long');
   const machineLevel = Number(elBaseLevel?.value) || 1;
-  const selectedCategory = elSelectedCategory?.value;
+  const selectedCategory = elSelectedCategory?.value || '';
+  const enhanceStage = getEnhanceStage();
   const isCustomHpSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_hp');
   const isCustomArmorSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_armor');
   const isCustomComplexAlphaSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_complex_alpha');
   const impactBallisticLowRatio = Math.min(100, Math.max(0, Number(document.getElementById('impact_ballistic_low_ratio')?.value) || 0)) / 100;
   const impactBeamHighRatio = Math.min(100, Math.max(0, Number(document.getElementById('impact_beam_high_ratio')?.value) || 0)) / 100;
-  const durabilityPrecomputed = {
+
+  const defenseParts = customParts.filter(part => {
+    const isBaseDefensePart = (part.category === "defparts" || part.category === "specialparts") && part.useDefParts === true;
+    const isCustomHpPart = isCustomHpSelected && (
+      ((part.category === "attackparts" || part.category === "defparts") && part.useDefParts === true) ||
+      (part.category === "specialparts" && (part.useDefParts === true || part.usecustom_hp1 === true))
+    );
+    const isCustomArmorPart = isCustomArmorSelected && part.category === "auxiliaryparts" && part.useDefParts === true;
+    const isCustomComplexAlphaPart = isCustomComplexAlphaSelected && part.category === "attackparts" && part.useDefParts === true;
+    const isEmergencyRepairModule = part.name === "緊急修復モジュール";
+
+    // 機体レベルが1の時は特定のパーツを除外
+    if (machineLevel === 1) {
+      const excludedParts = [
+        "オーバーチューン［フレーム］LV1",
+        "オーバーチューン［実弾装甲］LV1",
+        "オーバーチューン［ビーム装甲］LV1",
+        "オーバーチューン［格闘装甲］LV1",
+        "ヘビーアーマー LV1"
+      ];
+      if (excludedParts.includes(part.name)) {
+        return false;
+      }
+    }
+
+    // カテゴリ特攻プログラムのフィルタリング
+    if (part.type === "カテゴリ特攻プログラム") {
+      // 強襲、支援選択時は汎用用を除外
+      if ((selectedCategory === 'assault' || selectedCategory === 'support') && part.name === "カテゴリ特攻プログラム［汎用］") {
+        return false;
+      }
+    }
+
+    return (isBaseDefensePart || isCustomHpPart || isCustomArmorPart || isCustomComplexAlphaPart || isEmergencyRepairModule) && ownedParts[part.name];
+  });
+
+  const used = getUsedSlots();
+  const slotShort = Number(elSlotShort?.value) || 0;
+  const slotMiddle = Number(elSlotMiddle?.value) || 0;
+  const slotLong = Number(elSlotLong?.value) || 0;
+
+  const result = window.Gbo2Optimizer.maximizeDurability({
+    candidates: defenseParts,
+    currentEquipped,
+    slots: { short: slotShort, middle: slotMiddle, long: slotLong },
+    used,
     base: {
       hp: Number(elBaseHp?.value) || 0,
       ballistic: Number(elBaseBallistic?.value) || 0,
@@ -5107,496 +4766,28 @@ function maximizeDurabilityIndexCore() {
     impactDispersion: {
       ballisticLowRatio: impactBallisticLowRatio,
       beamHighRatio: impactBeamHighRatio
-    }
-  };
-  const defenseParts = customParts.filter(part => {
-    const isBaseDefensePart = (part.category === "defparts" || part.category === "specialparts") && part.useDefParts === true;
-    const isCustomHpPart = isCustomHpSelected && (
-      ((part.category === "attackparts" || part.category === "defparts") && part.useDefParts === true) ||
-      (part.category === "specialparts" && (part.useDefParts === true || part.usecustom_hp1 === true))
-    );
-    const isCustomArmorPart = isCustomArmorSelected && part.category === "auxiliaryparts" && part.useDefParts === true;
-    const isCustomComplexAlphaPart = isCustomComplexAlphaSelected && part.category === "attackparts" && part.useDefParts === true;
-    const isEmergencyRepairModule = part.name === "緊急修復モジュール";
-        // 機体レベルが1の時は特定のパーツを除外
-        if (machineLevel === 1) {
-      const excludedParts = [
-        "オーバーチューン［フレーム］LV1",
-        "オーバーチューン［実弾装甲］LV1", 
-        "オーバーチューン［ビーム装甲］LV1",
-        "オーバーチューン［格闘装甲］LV1",
-        "ヘビーアーマー LV1"
-      ];
-      
-      if (excludedParts.includes(part.name)) {
-        return false;
-      }
-    }
-        // カスタムパーツ拡張装甲が選択されている場合の追加条件
-    if (isCustomArmorSelected) {
-      // conflictTags/effectTagsによる同時装備制限チェック
-      if (part.conflictTags && part.conflictTags.length > 0) {
-        const hasConflict = currentEquipped.some(e => {
-          if (!e || !e.effectTags) return false;
-          return part.conflictTags.some(tag => e.effectTags.includes(tag));
-        });
-        if (hasConflict) return false;
-      }
-      
-      if (part.effectTags && part.effectTags.length > 0) {
-        const hasConflict = currentEquipped.some(e => {
-          if (!e || !e.conflictTags) return false;
-          return part.effectTags.some(tag => e.conflictTags.includes(tag));
-        });
-        if (hasConflict) return false;
-      }
-    }
-    
-    // カテゴリ特攻プログラムのフィルタリング
-    if (part.type === "カテゴリ特攻プログラム") {
-      // 強襲、支援選択時は汎用用を除外
-      if ((selectedCategory === 'assault' || selectedCategory === 'support') && part.name === "カテゴリ特攻プログラム［汎用］") {
-        return false;
-      }
-    }
-    
-    return (isBaseDefensePart || isCustomHpPart || isCustomArmorPart || isCustomComplexAlphaPart || isEmergencyRepairModule) && ownedParts[part.name];
+    },
+    selectedExpansionSkill,
+    baseLimits: BASE_LIMITS,
+    machineLevel,
+    enhanceStage,
+    selectedCategory
   });
-
-  const used = getUsedSlots();
-  const slotShort = Number(elSlotShort?.value) || 0;
-  const slotMiddle = Number(elSlotMiddle?.value) || 0;
-  const slotLong = Number(elSlotLong?.value) || 0;
-
-  // --- TypedArray/Bitmaskで高速化した耐久最大化 ---
-  const enhanceStage = getEnhanceStage();
-
-  const emptyPositions = [];
-  let initialNonNullCount = 0;
-  for (let i = 0; i < currentEquipped.length; i++) {
-    if (currentEquipped[i] == null) emptyPositions.push(i);
-    else initialNonNullCount++;
-  }
-  const maxAddCount = Math.max(0, Math.min(emptyPositions.length, 8 - initialNonNullCount));
-
-  // getPartEffectはDOM参照が入るため、この関数内では値を固定して使う
-  function getPartEffectNoDom(part, stat) {
-    if (part.levelEffects) {
-      const baseEffect = part.levelEffects.base[stat] || 0;
-      const perLevelEffect = part.levelEffects.perLevel[stat] || 0;
-      const maxBonus = part.levelEffects.maxBonus[stat] || 0;
-      if (perLevelEffect > 0) {
-        const levelBonus = Math.min((machineLevel - 1) * perLevelEffect, maxBonus - baseEffect);
-        return baseEffect + levelBonus;
-      }
-      return baseEffect;
-    }
-    if (part.enhanceEffects) {
-      let effect = 0;
-      const stages = Object.keys(part.enhanceEffects).map(Number).sort((a, b) => a - b);
-      for (const stage of stages) {
-        if (enhanceStage >= stage) effect = part.enhanceEffects[stage][stat] || 0;
-        else break;
-      }
-      return effect;
-    }
-    return part[stat] || 0;
-  }
-
-  // 既存装備 + 候補パーツから type/tag のビット割当てを作る
-  const typeToBit = new Map();
-  const tagToBit = new Map();
-  const nameToBit = new Map(); // 候補パーツ名のみ（重複追加防止用）
-  let typeBitCursor = 0;
-  let tagBitCursor = 0;
-  let nameBitCursor = 0;
-
-  const registerType = (t) => {
-    if (!t) return;
-    if (!typeToBit.has(t)) typeToBit.set(t, typeBitCursor++);
-  };
-  const registerTag = (tag) => {
-    if (!tag) return;
-    if (!tagToBit.has(tag)) tagToBit.set(tag, tagBitCursor++);
-  };
-
-  currentEquipped.forEach(p => {
-    if (!p) return;
-    registerType(p.type);
-    if (p.conflictTags) p.conflictTags.forEach(registerTag);
-    if (p.effectTags) p.effectTags.forEach(registerTag);
-  });
-  defenseParts.forEach(p => {
-    registerType(p.type);
-    if (!nameToBit.has(p.name)) nameToBit.set(p.name, nameBitCursor++);
-    if (p.conflictTags) p.conflictTags.forEach(registerTag);
-    if (p.effectTags) p.effectTags.forEach(registerTag);
-  });
-
-  const N = defenseParts.length;
-  const slotS = new Int16Array(N);
-  const slotM = new Int16Array(N);
-  const slotL = new Int16Array(N);
-  const hpAdd = new Int32Array(N);
-  const balAdd = new Int32Array(N);
-  const beamAdd = new Int32Array(N);
-  const meleeAdd = new Int32Array(N);
-  const hpPct = new Int16Array(N);
-  const balPct = new Int16Array(N);
-  const beamPct = new Int16Array(N);
-  const meleePct = new Int16Array(N);
-  const balRed = new Float64Array(N);
-  const beamRed = new Float64Array(N);
-  const meleeRed = new Float64Array(N);
-  const balLimit = new Int16Array(N);
-  const beamLimit = new Int16Array(N);
-  const meleeLimit = new Int16Array(N);
-  const typeMask = new Array(N);
-  const nameMask = new Array(N);
-  const conflictMask = new Array(N);
-  const effectMask = new Array(N);
-  const skillCountFlag = new Uint8Array(N);
-
-  // 拡張スキルの「カテゴリ数で増える」分の扱い
-  const skillCategory = selectedExpansionSkill?.category;
-  const skillEffect = selectedExpansionSkill?.effect || null;
-  const skillBonus = selectedExpansionSkill?.bonus || {};
-  const skillLimit = selectedExpansionSkill?.limit || {};
-  const isSkillCategoryArray = Array.isArray(skillCategory);
-  const countsSkill = (part) => {
-    if (!skillCategory || !skillEffect) return false;
-    if (!part) return false;
-    if (isSkillCategoryArray) return skillCategory.includes(part.category);
-    return part.category === skillCategory;
-  };
-
-  for (let i = 0; i < N; i++) {
-    const p = defenseParts[i];
-    slotS[i] = p.slot.short || 0;
-    slotM[i] = p.slot.middle || 0;
-    slotL[i] = p.slot.long || 0;
-
-    hpAdd[i] = getPartEffectNoDom(p, 'hp');
-    balAdd[i] = getPartEffectNoDom(p, 'ballistic');
-    beamAdd[i] = getPartEffectNoDom(p, 'beam');
-    meleeAdd[i] = getPartEffectNoDom(p, 'melee');
-
-    let _hpPct = 0, _balPct = 0, _beamPct = 0, _meleePct = 0;
-    let _balRed = 0, _beamRed = 0, _meleeRed = 0;
-    if (p.specialEffects) {
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        if (e.type === 'hp_percent') _hpPct += e.value || 0;
-        else if (e.type === 'ballistic_percent') _balPct += e.value || 0;
-        else if (e.type === 'beam_percent') _beamPct += e.value || 0;
-        else if (e.type === 'melee_percent') _meleePct += e.value || 0;
-      }
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        let value = e.value || 0;
-        let levelEffectType = e.type;
-        if (e.type === 'ballistic_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['ballistic_reduction_overtune']) {
-          levelEffectType = 'ballistic_reduction_overtune';
-        } else if (e.type === 'beam_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['beam_reduction_overtune']) {
-          levelEffectType = 'beam_reduction_overtune';
-        } else if (e.type === 'melee_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['melee_reduction_overtune']) {
-          levelEffectType = 'melee_reduction_overtune';
-        }
-        if (p.levelEffects && p.levelEffects.base && p.levelEffects.base[levelEffectType]) {
-          value = getPartEffectNoDom(p, levelEffectType);
-        }
-        if (e.type === 'ballistic_reduction') _balRed += value;
-        else if (e.type === 'beam_reduction') _beamRed += value;
-        else if (e.type === 'melee_reduction') _meleeRed += value;
-      }
-    }
-    if (p.impactDispersion) {
-      if (p.impactDispersion.stat === 'ballistic') {
-        _balRed += p.impactDispersion.extraReduction * impactBallisticLowRatio;
-      } else if (p.impactDispersion.stat === 'beam') {
-        _beamRed += p.impactDispersion.extraReduction * impactBeamHighRatio;
-      }
-    }
-    hpPct[i] = _hpPct;
-    balPct[i] = _balPct;
-    beamPct[i] = _beamPct;
-    meleePct[i] = _meleePct;
-    balRed[i] = _balRed;
-    beamRed[i] = _beamRed;
-    meleeRed[i] = _meleeRed;
-
-    balLimit[i] = (p.limitBonus && p.limitBonus.ballistic) ? p.limitBonus.ballistic : 0;
-    beamLimit[i] = (p.limitBonus && p.limitBonus.beam) ? p.limitBonus.beam : 0;
-    meleeLimit[i] = (p.limitBonus && p.limitBonus.melee) ? p.limitBonus.melee : 0;
-
-    const tBit = (p.type && typeToBit.has(p.type)) ? typeToBit.get(p.type) : null;
-    typeMask[i] = (tBit === null || tBit === undefined) ? 0n : (1n << BigInt(tBit));
-    const nBit = nameToBit.get(p.name);
-    nameMask[i] = (nBit === null || nBit === undefined) ? 0n : (1n << BigInt(nBit));
-
-    let cMask = 0n, eMask = 0n;
-    if (p.conflictTags) {
-      for (let k = 0; k < p.conflictTags.length; k++) {
-        const b = tagToBit.get(p.conflictTags[k]);
-        if (b !== undefined) cMask |= (1n << BigInt(b));
-      }
-    }
-    if (p.effectTags) {
-      for (let k = 0; k < p.effectTags.length; k++) {
-        const b = tagToBit.get(p.effectTags[k]);
-        if (b !== undefined) eMask |= (1n << BigInt(b));
-      }
-    }
-    conflictMask[i] = cMask;
-    effectMask[i] = eMask;
-    skillCountFlag[i] = countsSkill(p) ? 1 : 0;
-  }
-
-  // 現在装備の初期値を集計（探索中は加算/減算だけ）
-  let aggHpAdd = 0, aggBalAdd = 0, aggBeamAdd = 0, aggMeleeAdd = 0;
-  let aggHpPct = 0, aggBalPct = 0, aggBeamPct = 0, aggMeleePct = 0;
-  let aggBalRed = 0, aggBeamRed = 0, aggMeleeRed = 0;
-  let aggBalLimit = 0, aggBeamLimit = 0, aggMeleeLimit = 0;
-  let aggTypeMask = 0n, aggNameMask = 0n, aggConflictMask = 0n, aggEffectMask = 0n;
-  let aggSkillCount = 0;
-
-  for (let i = 0; i < currentEquipped.length; i++) {
-    const p = currentEquipped[i];
-    if (!p) continue;
-
-    aggHpAdd += getPartEffectNoDom(p, 'hp');
-    aggBalAdd += getPartEffectNoDom(p, 'ballistic');
-    aggBeamAdd += getPartEffectNoDom(p, 'beam');
-    aggMeleeAdd += getPartEffectNoDom(p, 'melee');
-
-    if (p.specialEffects) {
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        if (e.type === 'hp_percent') aggHpPct += e.value || 0;
-        else if (e.type === 'ballistic_percent') aggBalPct += e.value || 0;
-        else if (e.type === 'beam_percent') aggBeamPct += e.value || 0;
-        else if (e.type === 'melee_percent') aggMeleePct += e.value || 0;
-      }
-      for (let k = 0; k < p.specialEffects.length; k++) {
-        const e = p.specialEffects[k];
-        if (!e) continue;
-        let value = e.value || 0;
-        let levelEffectType = e.type;
-        if (e.type === 'ballistic_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['ballistic_reduction_overtune']) {
-          levelEffectType = 'ballistic_reduction_overtune';
-        } else if (e.type === 'beam_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['beam_reduction_overtune']) {
-          levelEffectType = 'beam_reduction_overtune';
-        } else if (e.type === 'melee_reduction' && p.levelEffects && p.levelEffects.base && p.levelEffects.base['melee_reduction_overtune']) {
-          levelEffectType = 'melee_reduction_overtune';
-        }
-        if (p.levelEffects && p.levelEffects.base && p.levelEffects.base[levelEffectType]) {
-          value = getPartEffectNoDom(p, levelEffectType);
-        }
-        if (e.type === 'ballistic_reduction') aggBalRed += value;
-        else if (e.type === 'beam_reduction') aggBeamRed += value;
-        else if (e.type === 'melee_reduction') aggMeleeRed += value;
-      }
-    }
-    if (p.impactDispersion) {
-      if (p.impactDispersion.stat === 'ballistic') {
-        aggBalRed += p.impactDispersion.extraReduction * impactBallisticLowRatio;
-      } else if (p.impactDispersion.stat === 'beam') {
-        aggBeamRed += p.impactDispersion.extraReduction * impactBeamHighRatio;
-      }
-    }
-
-    if (p.limitBonus) {
-      aggBalLimit += p.limitBonus.ballistic || 0;
-      aggBeamLimit += p.limitBonus.beam || 0;
-      aggMeleeLimit += p.limitBonus.melee || 0;
-    }
-
-    if (p.type && typeToBit.has(p.type)) aggTypeMask |= (1n << BigInt(typeToBit.get(p.type)));
-    if (nameToBit.has(p.name)) aggNameMask |= (1n << BigInt(nameToBit.get(p.name)));
-
-    if (p.conflictTags) {
-      for (let k = 0; k < p.conflictTags.length; k++) {
-        const b = tagToBit.get(p.conflictTags[k]);
-        if (b !== undefined) aggConflictMask |= (1n << BigInt(b));
-      }
-    }
-    if (p.effectTags) {
-      for (let k = 0; k < p.effectTags.length; k++) {
-        const b = tagToBit.get(p.effectTags[k]);
-        if (b !== undefined) aggEffectMask |= (1n << BigInt(b));
-      }
-    }
-
-    if (countsSkill(p)) aggSkillCount++;
-  }
-
-  const baseHp = durabilityPrecomputed.base.hp;
-  const baseBal = durabilityPrecomputed.base.ballistic;
-  const baseBeam = durabilityPrecomputed.base.beam;
-  const baseMelee = durabilityPrecomputed.base.melee;
-  const ratioBal = durabilityPrecomputed.ratios.ballistic;
-  const ratioBeam = durabilityPrecomputed.ratios.beam;
-  const ratioMelee = durabilityPrecomputed.ratios.melee;
-  const ratioTotal = ratioBal + ratioBeam + ratioMelee;
-  const ratioNorm = ratioTotal > 0 ? (1 / ratioTotal) : 0;
-
-  const baseSkillHp = skillBonus.hp || 0;
-  const baseSkillBal = skillBonus.ballistic || 0;
-  const baseSkillBeam = skillBonus.beam || 0;
-  const baseSkillMelee = skillBonus.melee || 0;
-  const perCountHp = (skillEffect && skillEffect.hp) ? skillEffect.hp : 0;
-  const perCountBal = (skillEffect && skillEffect.ballistic) ? skillEffect.ballistic : 0;
-  const perCountBeam = (skillEffect && skillEffect.beam) ? skillEffect.beam : 0;
-  const perCountMelee = (skillEffect && skillEffect.melee) ? skillEffect.melee : 0;
-
-  function calcDurabilityIndexFromAgg(skillCount) {
-    const limitBal = (BASE_LIMITS.ballistic ?? null) !== null ? (BASE_LIMITS.ballistic + (skillLimit.ballistic || 0) + aggBalLimit) : null;
-    const limitBeam = (BASE_LIMITS.beam ?? null) !== null ? (BASE_LIMITS.beam + (skillLimit.beam || 0) + aggBeamLimit) : null;
-    const limitMelee = (BASE_LIMITS.melee ?? null) !== null ? (BASE_LIMITS.melee + (skillLimit.melee || 0) + aggMeleeLimit) : null;
-
-    const expHp = baseSkillHp + perCountHp * skillCount;
-    const expBal = baseSkillBal + perCountBal * skillCount;
-    const expBeam = baseSkillBeam + perCountBeam * skillCount;
-    const expMelee = baseSkillMelee + perCountMelee * skillCount;
-
-    const baseWithExpBal = baseBal + expBal;
-    const baseWithExpBeam = baseBeam + expBeam;
-    const baseWithExpMelee = baseMelee + expMelee;
-
-    const bonusBal = getCappedBonus(baseWithExpBal, aggBalAdd, limitBal);
-    const bonusBeam = getCappedBonus(baseWithExpBeam, aggBeamAdd, limitBeam);
-    const bonusMelee = getCappedBonus(baseWithExpMelee, aggMeleeAdd, limitMelee);
-
-    let totalBal = Math.min(baseWithExpBal + bonusBal, limitBal ?? Infinity);
-    let totalBeam = Math.min(baseWithExpBeam + bonusBeam, limitBeam ?? Infinity);
-    let totalMelee = Math.min(baseWithExpMelee + bonusMelee, limitMelee ?? Infinity);
-
-    if (aggBalPct > 0) {
-      totalBal = Math.floor(totalBal * (1 + aggBalPct / 100));
-      if (limitBal !== null && limitBal !== undefined) totalBal = Math.min(totalBal, limitBal);
-    }
-    if (aggBeamPct > 0) {
-      totalBeam = Math.floor(totalBeam * (1 + aggBeamPct / 100));
-      if (limitBeam !== null && limitBeam !== undefined) totalBeam = Math.min(totalBeam, limitBeam);
-    }
-    if (aggMeleePct > 0) {
-      totalMelee = Math.floor(totalMelee * (1 + aggMeleePct / 100));
-      if (limitMelee !== null && limitMelee !== undefined) totalMelee = Math.min(totalMelee, limitMelee);
-    }
-
-    let totalHp = baseHp + expHp + aggHpAdd;
-    if (aggHpPct > 0) totalHp = Math.floor(totalHp * (1 + aggHpPct / 100));
-
-    const denom =
-      ratioBal * ratioNorm * (1 - totalBal / 100) * (1 - aggBalRed / 100) +
-      ratioBeam * ratioNorm * (1 - totalBeam / 100) * (1 - aggBeamRed / 100) +
-      ratioMelee * ratioNorm * (1 - totalMelee / 100) * (1 - aggMeleeRed / 100);
-
-    return denom > 0 ? (totalHp / denom) : 0;
-  }
-
-  let bestCombination = [...currentEquipped];
-  let maxDurabilityIndex = calcDurabilityIndexFromAgg(aggSkillCount);
-  let minSlotUsage = Infinity;
-
-  const workParts = [...currentEquipped];
-
-  function dfs(startIndex, depth, usedShort, usedMiddle, usedLong, usedTypeMask, usedNameMask, curConflictMask, curEffectMask, skillCount) {
-    const remainingSlots = (slotShort - usedShort) + (slotMiddle - usedMiddle) + (slotLong - usedLong);
-    if (remainingSlots < 8) {
-      const idx = calcDurabilityIndexFromAgg(skillCount);
-      const slotUsage = usedShort + usedMiddle + usedLong;
-      if (idx > maxDurabilityIndex || (idx === maxDurabilityIndex && slotUsage < minSlotUsage)) {
-        maxDurabilityIndex = idx;
-        minSlotUsage = slotUsage;
-        bestCombination = [...workParts];
-      }
-    }
-
-    if (depth >= maxAddCount) return;
-
-    for (let i = startIndex; i < N; i++) {
-      const ns = usedShort + slotS[i];
-      const nm = usedMiddle + slotM[i];
-      const nl = usedLong + slotL[i];
-      if (ns > slotShort || nm > slotMiddle || nl > slotLong) continue;
-
-      const tMask = typeMask[i];
-      if (tMask !== 0n && (usedTypeMask & tMask) !== 0n) continue;
-
-      const nMask = nameMask[i];
-      if (nMask !== 0n && (usedNameMask & nMask) !== 0n) continue;
-
-      const cMask = conflictMask[i];
-      const eMask = effectMask[i];
-      if ((cMask !== 0n && (cMask & curEffectMask) !== 0n) || (eMask !== 0n && (eMask & curConflictMask) !== 0n)) continue;
-
-      // 選択
-      const pos = emptyPositions[depth];
-      const part = defenseParts[i];
-      workParts[pos] = part;
-
-      // 集計値を加算
-      aggHpAdd += hpAdd[i];
-      aggBalAdd += balAdd[i];
-      aggBeamAdd += beamAdd[i];
-      aggMeleeAdd += meleeAdd[i];
-      aggHpPct += hpPct[i];
-      aggBalPct += balPct[i];
-      aggBeamPct += beamPct[i];
-      aggMeleePct += meleePct[i];
-      aggBalRed += balRed[i];
-      aggBeamRed += beamRed[i];
-      aggMeleeRed += meleeRed[i];
-      aggBalLimit += balLimit[i];
-      aggBeamLimit += beamLimit[i];
-      aggMeleeLimit += meleeLimit[i];
-
-      const nextSkillCount = skillCount + (skillCountFlag[i] ? 1 : 0);
-      const nextTypeMask = usedTypeMask | tMask;
-      const nextNameMask = usedNameMask | nMask;
-      const nextConflictMask = curConflictMask | cMask;
-      const nextEffectMask = curEffectMask | eMask;
-
-      dfs(i + 1, depth + 1, ns, nm, nl, nextTypeMask, nextNameMask, nextConflictMask, nextEffectMask, nextSkillCount);
-
-      // 戻す
-      aggHpAdd -= hpAdd[i];
-      aggBalAdd -= balAdd[i];
-      aggBeamAdd -= beamAdd[i];
-      aggMeleeAdd -= meleeAdd[i];
-      aggHpPct -= hpPct[i];
-      aggBalPct -= balPct[i];
-      aggBeamPct -= beamPct[i];
-      aggMeleePct -= meleePct[i];
-      aggBalRed -= balRed[i];
-      aggBeamRed -= beamRed[i];
-      aggMeleeRed -= meleeRed[i];
-      aggBalLimit -= balLimit[i];
-      aggBeamLimit -= beamLimit[i];
-      aggMeleeLimit -= meleeLimit[i];
-
-      workParts[pos] = null;
-    }
-  }
-
-  dfs(0, 0, used.short, used.middle, used.long, aggTypeMask, aggNameMask, aggConflictMask, aggEffectMask, aggSkillCount);
 
   // 最適な組み合わせを適用
-  equipped = bestCombination;
+  equipped = result.bestCombination;
   renderEquipped();
   renderPartsList();
   updateStatus();
 
   const __durabilityMaxEnd = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
   console.log(
-    `[耐久指数最大化] 計算時間: ${( __durabilityMaxEnd - __durabilityMaxStart ).toFixed(1)}ms`,
+    `[耐久指数最大化] 計算時間: ${(__durabilityMaxEnd - __durabilityMaxStart).toFixed(1)}ms`,
     {
       スロット: { 短: slotShort, 中: slotMiddle, 長: slotLong },
-      候補パーツ数: defenseParts.length
+      候補パーツ数: defenseParts.length,
+      探索ノード数: result.stats.nodes,
+      枝刈り数: result.stats.pruned
     }
   );
 }
