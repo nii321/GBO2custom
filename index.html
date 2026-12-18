@@ -943,6 +943,7 @@
                 <div style="display: flex; flex-direction: column; gap: 8px;">
                   <label>最大HPの3%未満の実弾被ダメージ割合：<input type="number" id="impact_ballistic_low_ratio" value="30" min="0" max="100" style="width: 60px; margin-left: 4px;">%</label>
                   <label>最大HPの8%以上のビーム被ダメージ割合：<input type="number" id="impact_beam_high_ratio" value="50" min="0" max="100" style="width: 60px; margin-left: 4px;">%</label>
+                  <label>最大HPの10%以上の格闘被ダメージ割合：<input type="number" id="impact_melee_high_ratio" value="50" min="0" max="100" style="width: 60px; margin-left: 4px;">%</label>
                 </div>
               </div>
             </div>
@@ -1264,7 +1265,7 @@
 
       
       <h4>更新履歴・その他</h4>
-      <p>最終更新: 2026年11月26日</p>
+      <p>最終更新: 2026年12月18日</p>
       <p>2026年11月26日：耐久指数最大化の計算を高速化しました。</p>
       <p>不具合報告や要望は、XのDMまで@taikyuumorimiri</p>
     </div>
@@ -1278,7 +1279,7 @@
 
 
   <!-- optimizer.js を更新したら ?v= の値を変えるとキャッシュを確実に更新できます -->
-  <script src="optimizer.js?v=20261126"></script>
+  <script src="optimizer.js?v=20261218"></script>
   <script>
     // ステータス上限値（基本値）
     const BASE_LIMITS = {
@@ -1651,6 +1652,7 @@
   ],
   specialEffect: "サイコミュのリロードとオーバーヒートを15%短縮",
   category: "attackparts",
+  useAttackParts: true,
   effectTags: ["dash_boost"],
   conflictTags: ["dash_boost"],
 }, 
@@ -2011,6 +2013,17 @@
         ],
         specialEffect: "最大HPの8%以上のビーム被ダメージは25%軽減。",
         impactDispersion: { stat: "beam", extraReduction: 15 },
+        category: "defparts",
+        useDefParts: true
+      },
+      {
+        name: "衝撃分散装甲［耐格闘］",
+        slot: { short: 1, middle: 2, long: 4 },
+        specialEffects: [
+          { type: "melee_reduction", value: 8, text: "格闘被ダメージを%d%軽減" }
+        ],
+        specialEffect: "最大HPの10%以上の格闘被ダメージは22%軽減。",
+        impactDispersion: { stat: "melee", extraReduction: 14 },
         category: "defparts",
         useDefParts: true
       },
@@ -2668,6 +2681,7 @@
   {
     name: "射撃攻防プログラム LV1",
     slot: { short: 2, middle: 2, long: 5 },
+    shooting: 5,
     specialEffects: [
       { type: "ballistic_reduction", value: 5, text: "実弾被ダメージを%d%軽減" },
       { type: "beam_reduction", value: 5, text: "ビーム被ダメージを%d%軽減" }
@@ -3499,52 +3513,57 @@
 
         // 格闘補正の場合、割合増加を適用し、再度上限チェック
         if (stat === 'fighting' && fightingPercentBonus > 0) {
+          const beforePercent = total.fighting;
           total.fighting = Math.floor(total.fighting * (1 + fightingPercentBonus / 100));
           if (limit !== null && limit !== undefined) {
             total.fighting = Math.min(total.fighting, limit);
           }
-          // 格闘補正の上昇値に割合増加分を加算（小数点以下切り捨て）
-          bonus.fighting += Math.floor((base.fighting + expansionBonus.fighting + rawBonus.fighting) * (fightingPercentBonus / 100));
+          // 上限キャップ後の実増分を上昇値に加算
+          bonus.fighting += total.fighting - beforePercent;
         }
 
         // 射撃補正の場合、割合増加を適用し、再度上限チェック
         if (stat === 'shooting' && shootingPercentBonus > 0) {
+          const beforePercent = total.shooting;
           total.shooting = Math.floor(total.shooting * (1 + shootingPercentBonus / 100));
           if (limit !== null && limit !== undefined) {
             total.shooting = Math.min(total.shooting, limit);
           }
-          // 射撃補正の上昇値に割合増加分を加算（小数点以下切り捨て）
-          bonus.shooting += Math.floor((base.shooting + expansionBonus.shooting + rawBonus.shooting) * (shootingPercentBonus / 100));
+          // 上限キャップ後の実増分を上昇値に加算
+          bonus.shooting += total.shooting - beforePercent;
         }
 
         // 耐実弾補正の場合、割合増加を適用し、再度上限チェック
         if (stat === 'ballistic' && ballisticPercentBonus > 0) {
+          const beforePercent = total.ballistic;
           total.ballistic = Math.floor(total.ballistic * (1 + ballisticPercentBonus / 100));
           if (limit !== null && limit !== undefined) {
             total.ballistic = Math.min(total.ballistic, limit);
           }
-          // 耐実弾補正の上昇値に割合増加分を加算（小数点以下切り捨て）
-          bonus.ballistic += Math.floor((base.ballistic + expansionBonus.ballistic + rawBonus.ballistic) * (ballisticPercentBonus / 100));
+          // 上限キャップ後の実増分を上昇値に加算
+          bonus.ballistic += total.ballistic - beforePercent;
         }
 
         // 耐ビーム補正の場合、割合増加を適用し、再度上限チェック
         if (stat === 'beam' && beamPercentBonus > 0) {
+          const beforePercent = total.beam;
           total.beam = Math.floor(total.beam * (1 + beamPercentBonus / 100));
           if (limit !== null && limit !== undefined) {
             total.beam = Math.min(total.beam, limit);
           }
-          // 耐ビーム補正の上昇値に割合増加分を加算（小数点以下切り捨て）
-          bonus.beam += Math.floor((base.beam + expansionBonus.beam + rawBonus.beam) * (beamPercentBonus / 100));
+          // 上限キャップ後の実増分を上昇値に加算
+          bonus.beam += total.beam - beforePercent;
         }
 
         // 耐格闘補正の場合、割合増加を適用し、再度上限チェック
         if (stat === 'melee' && meleePercentBonus > 0) {
+          const beforePercent = total.melee;
           total.melee = Math.floor(total.melee * (1 + meleePercentBonus / 100));
           if (limit !== null && limit !== undefined) {
             total.melee = Math.min(total.melee, limit);
           }
-          // 耐格闘補正の上昇値に割合増加分を加算（小数点以下切り捨て）
-          bonus.melee += Math.floor((base.melee + expansionBonus.melee + rawBonus.melee) * (meleePercentBonus / 100));
+          // 上限キャップ後の実増分を上昇値に加算
+          bonus.melee += total.melee - beforePercent;
         }
       });
       // 上限なし
@@ -3555,9 +3574,10 @@
 
       // HPの割合増加効果を適用
       if (hpPercentBonus > 0) {
+        const beforePercent = total.hp;
         total.hp = Math.floor(total.hp * (1 + hpPercentBonus / 100));
         // HPの上昇値に割合増加分を加算
-        bonus.hp += Math.floor((base.hp + expansionBonus.hp + rawBonus.hp) * (hpPercentBonus / 100));
+        bonus.hp += total.hp - beforePercent;
       }
 
       document.getElementById('hp_bonus').textContent = bonus.hp + (expansionBonus.hp || 0);
@@ -3929,6 +3949,7 @@
       // 衝撃分散装甲の条件付き被ダメージ割合（0〜1）
       const impactBallisticLowRatio = Math.min(100, Math.max(0, getNum('impact_ballistic_low_ratio'))) / 100;
       const impactBeamHighRatio = Math.min(100, Math.max(0, getNum('impact_beam_high_ratio'))) / 100;
+      const impactMeleeHighRatio = Math.min(100, Math.max(0, getNum('impact_melee_high_ratio'))) / 100;
 
       // 被ダメージ軽減率の合計を計算
       let ballisticReduction = 0;
@@ -3968,6 +3989,8 @@
             ballisticReduction += part.impactDispersion.extraReduction * impactBallisticLowRatio;
           } else if (part.impactDispersion.stat === 'beam') {
             beamReduction += part.impactDispersion.extraReduction * impactBeamHighRatio;
+          } else if (part.impactDispersion.stat === 'melee') {
+            meleeReduction += part.impactDispersion.extraReduction * impactMeleeHighRatio;
           }
         }
       });
@@ -4131,6 +4154,9 @@ function calculateDurabilityIndexFast(testEquipped, precomputed) {
   const impactBeamHighRatio = impactDisp
     ? impactDisp.beamHighRatio
     : Math.min(100, Math.max(0, getNum('impact_beam_high_ratio'))) / 100;
+  const impactMeleeHighRatio = impactDisp
+    ? impactDisp.meleeHighRatio
+    : Math.min(100, Math.max(0, getNum('impact_melee_high_ratio'))) / 100;
 
   // 被ダメージ軽減率の計算
   let ballisticReduction = 0;
@@ -4164,6 +4190,8 @@ function calculateDurabilityIndexFast(testEquipped, precomputed) {
         ballisticReduction += part.impactDispersion.extraReduction * impactBallisticLowRatio;
       } else if (part.impactDispersion.stat === 'beam') {
         beamReduction += part.impactDispersion.extraReduction * impactBeamHighRatio;
+      } else if (part.impactDispersion.stat === 'melee') {
+        meleeReduction += part.impactDispersion.extraReduction * impactMeleeHighRatio;
       }
     }
   });
@@ -4706,6 +4734,7 @@ function maximizeDurabilityIndexCore() {
   const isCustomComplexAlphaSelected = selectedExpansionSkill && selectedExpansionSkill.key.startsWith('custom_complex_alpha');
   const impactBallisticLowRatio = Math.min(100, Math.max(0, Number(document.getElementById('impact_ballistic_low_ratio')?.value) || 0)) / 100;
   const impactBeamHighRatio = Math.min(100, Math.max(0, Number(document.getElementById('impact_beam_high_ratio')?.value) || 0)) / 100;
+  const impactMeleeHighRatio = Math.min(100, Math.max(0, Number(document.getElementById('impact_melee_high_ratio')?.value) || 0)) / 100;
 
   const defenseParts = customParts.filter(part => {
     const isBaseDefensePart = (part.category === "defparts" || part.category === "specialparts") && part.useDefParts === true;
@@ -4765,7 +4794,8 @@ function maximizeDurabilityIndexCore() {
     },
     impactDispersion: {
       ballisticLowRatio: impactBallisticLowRatio,
-      beamHighRatio: impactBeamHighRatio
+      beamHighRatio: impactBeamHighRatio,
+      meleeHighRatio: impactMeleeHighRatio
     },
     selectedExpansionSkill,
     baseLimits: BASE_LIMITS,
@@ -4878,7 +4908,8 @@ function maximizeDurabilityIndexCore() {
           beamShooting: Number(document.getElementById('beam_shooting_ratio').value),
           bulletShooting: Number(document.getElementById('bullet_shooting_ratio').value),
           impactBallisticLow: Number(document.getElementById('impact_ballistic_low_ratio').value),
-          impactBeamHigh: Number(document.getElementById('impact_beam_high_ratio').value)
+          impactBeamHigh: Number(document.getElementById('impact_beam_high_ratio').value),
+          impactMeleeHigh: Number(document.getElementById('impact_melee_high_ratio').value)
         },
         categoryProgram: {
           selectedCategory: document.getElementById('selected_category').value,
@@ -4971,9 +5002,12 @@ function maximizeDurabilityIndexCore() {
           data.damageRatios.impactBallisticLow !== undefined ? data.damageRatios.impactBallisticLow : 30;
         document.getElementById('impact_beam_high_ratio').value =
           data.damageRatios.impactBeamHigh !== undefined ? data.damageRatios.impactBeamHigh : 50;
+        document.getElementById('impact_melee_high_ratio').value =
+          data.damageRatios.impactMeleeHigh !== undefined ? data.damageRatios.impactMeleeHigh : 50;
       } else {
         document.getElementById('impact_ballistic_low_ratio').value = 30;
         document.getElementById('impact_beam_high_ratio').value = 50;
+        document.getElementById('impact_melee_high_ratio').value = 50;
       }
 
       // カテゴリ特攻プログラム設定を復元
@@ -5165,15 +5199,47 @@ function maximizeDurabilityIndexCore() {
 
       // 比較用指数計算関数
       function calculatePowerIndexForData(data) {
-        const equipped = data.equipped.map(partData => {
+        if (typeof data.powerIndex === 'number' && !Number.isNaN(data.powerIndex)) {
+          return data.powerIndex;
+        }
+
+        const dataEquipped = data.equipped.map(partData => {
           if (!partData) return null;
           return customParts.find(part => part.name === partData.name) || null;
         });
 
-        // 基本ステータス計算
-        let total = {
-          shooting: data.base.shooting,
-          fighting: data.base.fighting
+        const machineLevel = (data.base && data.base.level) || 1;
+        const enhanceStage = data.enhanceStage || 0;
+        const selectedCategory = data.categoryProgram ? data.categoryProgram.selectedCategory : '';
+
+        function getEffectForData(part, stat) {
+          let effect = 0;
+          if (part.levelEffects) {
+            const baseEffect = part.levelEffects.base[stat] || 0;
+            const perLevelEffect = part.levelEffects.perLevel[stat] || 0;
+            const maxBonus = part.levelEffects.maxBonus[stat] || 0;
+            if (perLevelEffect > 0) {
+              effect = baseEffect + Math.min((machineLevel - 1) * perLevelEffect, maxBonus - baseEffect);
+            } else {
+              effect = baseEffect;
+            }
+          } else if (part.enhanceEffects) {
+            const stages = Object.keys(part.enhanceEffects).map(Number).sort((a, b) => a - b);
+            for (const stage of stages) {
+              if (enhanceStage >= stage) effect = part.enhanceEffects[stage][stat] || 0;
+              else break;
+            }
+          } else {
+            effect = part[stat] || 0;
+          }
+          const categoryBonus = part.categoryEffects?.[selectedCategory]?.[stat] || 0;
+          return effect + categoryBonus;
+        }
+
+        // 最終ステータスは保存済みの data.total（拡張スキル・上限・割合増加込み）を使用
+        const total = {
+          shooting: data.total ? data.total.shooting : data.base.shooting,
+          fighting: data.total ? data.total.fighting : data.base.fighting
         };
 
         // 装備効果の計算
@@ -5184,48 +5250,54 @@ function maximizeDurabilityIndexCore() {
         let beamShootingDamageBonus = 0;
         let bulletShootingDamageBonus = 0;
 
-        equipped.forEach(part => {
-          if (part) {
-            if (part.shooting) total.shooting += part.shooting;
-            if (part.fighting) total.fighting += part.fighting;
-
-            if (part.specialEffects) {
-              part.specialEffects.forEach(effect => {
-                if (effect.type === 'shooting_damage') {
-                  shootingDamageBonus += effect.value;
-                }
-                if (effect.type === 'melee_damage') {
-                  meleeDamageBonus += effect.value;
-                }
-                if (effect.type === 'shooting_damage_overtune') {
-                  shootingDamageOvertune += effect.value;
-                }
-                if (effect.type === 'melee_damage_overtune') {
-                  meleeDamageOvertune += effect.value;
-                }
-                if (effect.type === 'beam_shooting_damage') {
-                  beamShootingDamageBonus += effect.value;
-                }
-                if (effect.type === 'bullet_shooting_damage') {
-                  bulletShootingDamageBonus += effect.value;
-                }
-              });
-            }
+        dataEquipped.forEach(part => {
+          if (part && part.specialEffects) {
+            part.specialEffects.forEach(effect => {
+              if (effect.type === 'shooting_damage') {
+                shootingDamageBonus += (part.levelEffects && part.levelEffects.base[effect.type])
+                  ? getEffectForData(part, effect.type)
+                  : effect.value;
+              }
+              if (effect.type === 'shooting_damage_decrease') {
+                shootingDamageBonus -= effect.value;
+              }
+              if (effect.type === 'melee_damage') {
+                meleeDamageBonus += (part.levelEffects && part.levelEffects.base[effect.type])
+                  ? getEffectForData(part, effect.type)
+                  : effect.value;
+              }
+              if (effect.type === 'melee_damage_decrease') {
+                meleeDamageBonus -= effect.value;
+              }
+              if (effect.type === 'shooting_damage_overtune') {
+                shootingDamageOvertune += (part.levelEffects && part.levelEffects.base[effect.type])
+                  ? getEffectForData(part, effect.type)
+                  : effect.value;
+              }
+              if (effect.type === 'melee_damage_overtune') {
+                meleeDamageOvertune += (part.levelEffects && part.levelEffects.base[effect.type])
+                  ? getEffectForData(part, effect.type)
+                  : effect.value;
+              }
+              if (effect.type === 'beam_shooting_damage') {
+                beamShootingDamageBonus += effect.value;
+              }
+              if (effect.type === 'bullet_shooting_damage') {
+                bulletShootingDamageBonus += effect.value;
+              }
+            });
           }
         });
 
-        // 拡張スキル効果（簡略化）
-        // 省略: 正確な拡張スキル計算は複雑なため基本計算のみ
-
         // オーバーチューン上限
-        const shootingOvertuneCap3 = equipped.reduce((max, p) => (p && p.shootingDamageOvertuneMAX != null) ? Math.max(max, p.shootingDamageOvertuneMAX) : max, 10);
+        const shootingOvertuneCap3 = dataEquipped.reduce((max, p) => (p && p.shootingDamageOvertuneMAX != null) ? Math.max(max, p.shootingDamageOvertuneMAX) : max, 10);
         shootingDamageOvertune = Math.min(shootingDamageOvertune, shootingOvertuneCap3);
-        const meleeOvertuneCap3 = equipped.reduce((max, p) => (p && p.meleeDamageOvertuneMAX != null) ? Math.max(max, p.meleeDamageOvertuneMAX) : max, 12);
+        const meleeOvertuneCap3 = dataEquipped.reduce((max, p) => (p && p.meleeDamageOvertuneMAX != null) ? Math.max(max, p.meleeDamageOvertuneMAX) : max, 12);
         meleeDamageOvertune = Math.min(meleeDamageOvertune, meleeOvertuneCap3);
 
         // ビーム・実弾射撃割合の正規化と加算
-        const savedBeamShootingRatio = (data.damageRatios.beamShooting || 50) / 100;
-        const savedBulletShootingRatio = (data.damageRatios.bulletShooting || 50) / 100;
+        const savedBeamShootingRatio = (data.damageRatios.beamShooting ?? 50) / 100;
+        const savedBulletShootingRatio = (data.damageRatios.bulletShooting ?? 50) / 100;
         const savedTotalShootingTypeRatio = savedBeamShootingRatio + savedBulletShootingRatio;
         const savedShootingTypeNormFactor = savedTotalShootingTypeRatio > 0 ? 1 / savedTotalShootingTypeRatio : 0;
         shootingDamageBonus += beamShootingDamageBonus * savedBeamShootingRatio * savedShootingTypeNormFactor
@@ -5233,11 +5305,10 @@ function maximizeDurabilityIndexCore() {
 
         // カテゴリ特攻プログラムの効果
         const categoryDamageRatio = data.categoryProgram ? data.categoryProgram.damageRatio : 0;
-        const selectedCategory = data.categoryProgram ? data.categoryProgram.selectedCategory : '';
-        
+
         let categoryAdvantageBonus = 0;
         if (categoryDamageRatio > 0) {
-          equipped.forEach(part => {
+          dataEquipped.forEach(part => {
             if (part && part.categoryadvantage) {
               categoryAdvantageBonus += part.categoryadvantage;
             }
@@ -5419,6 +5490,7 @@ function maximizeDurabilityIndexCore() {
                   <tr><td>格闘</td><td>${data1.damageRatios.melee}</td></tr>
                   <tr><td>最大HP3%未満の実弾割合</td><td>${data1.damageRatios.impactBallisticLow ?? 30}%</td></tr>
                   <tr><td>最大HP8%以上のビーム割合</td><td>${data1.damageRatios.impactBeamHigh ?? 50}%</td></tr>
+                  <tr><td>最大HP10%以上の格闘割合</td><td>${data1.damageRatios.impactMeleeHigh ?? 50}%</td></tr>
                 </table>
               </div>
               <div>
@@ -5469,6 +5541,7 @@ function maximizeDurabilityIndexCore() {
                   <tr><td>格闘</td><td>${data2.damageRatios.melee}</td></tr>
                   <tr><td>最大HP3%未満の実弾割合</td><td>${data2.damageRatios.impactBallisticLow ?? 30}%</td></tr>
                   <tr><td>最大HP8%以上のビーム割合</td><td>${data2.damageRatios.impactBeamHigh ?? 50}%</td></tr>
+                  <tr><td>最大HP10%以上の格闘割合</td><td>${data2.damageRatios.impactMeleeHigh ?? 50}%</td></tr>
                 </table>
               </div>
               <div>
@@ -5740,7 +5813,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // 射撃兵装ダメージ割合の updateStatus 連動
-  ['beam_shooting_ratio', 'bullet_shooting_ratio', 'impact_ballistic_low_ratio', 'impact_beam_high_ratio'].forEach(id => {
+  ['beam_shooting_ratio', 'bullet_shooting_ratio', 'impact_ballistic_low_ratio', 'impact_beam_high_ratio', 'impact_melee_high_ratio'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('input', updateStatus);

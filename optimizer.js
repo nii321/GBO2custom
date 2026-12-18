@@ -379,7 +379,7 @@
       used,  // { short, middle, long }
       base,  // { hp, ballistic, beam, melee }
       ratios, // { ballistic, beam, melee }
-      impactDispersion, // { ballisticLowRatio, beamHighRatio }
+      impactDispersion, // { ballisticLowRatio, beamHighRatio, meleeHighRatio }
       selectedExpansionSkill,
       baseLimits,
       machineLevel,
@@ -417,6 +417,7 @@
 
     const impactBalLow = impactDispersion?.ballisticLowRatio || 0;
     const impactBeamHigh = impactDispersion?.beamHighRatio || 0;
+    const impactMeleeHigh = impactDispersion?.meleeHighRatio || 0;
 
     const baseLimBal = (baseLimits.ballistic ?? null) !== null ? (baseLimits.ballistic + (skillLimit.ballistic || 0)) : null;
     const baseLimBeam = (baseLimits.beam ?? null) !== null ? (baseLimits.beam + (skillLimit.beam || 0)) : null;
@@ -469,6 +470,8 @@
           bR += p.impactDispersion.extraReduction * impactBalLow;
         } else if (p.impactDispersion.stat === 'beam') {
           bmR += p.impactDispersion.extraReduction * impactBeamHigh;
+        } else if (p.impactDispersion.stat === 'melee') {
+          mR += p.impactDispersion.extraReduction * impactMeleeHigh;
         }
       }
       const bLim = p.limitBonus?.ballistic || 0;
